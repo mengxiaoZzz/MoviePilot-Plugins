@@ -20,7 +20,7 @@ async function mountPage(t) {
       canonical_title: `测试标题 ${i + 1}`, canonical_year: '2026', media_category: '日韩剧',
     })),
     posts: [], gets: [], failSave: false, failCategories: false,
-    backendVersion: '1.0.11', uiRevision: '20261117-short-partial', failList: false,
+    backendVersion: '1.0.12', uiRevision: '20261207-ui-filters', failList: false,
     holdNextList: null,
   }
   const api = {
@@ -100,6 +100,9 @@ test('diagnostics distinguish active transfer hook from download-only fallback',
   assert.match(state.categoryScopeText, /整理入库前/)
   assert.match(state.categoryScopeText, /不移动已入库文件/)
   assert.equal(state.stageText('transfer_category'), '整理分类')
+  assert.equal(state.categoryProviderText('v3_sdk'), 'MP V3 分类 SDK')
+  assert.equal(state.categoryProviderText('v3_resolver'), 'MP V3 分类解析器')
+  assert.equal(state.categoryProviderText('v3_policy_fallback'), 'MP V3 策略兜底')
 })
 
 test('removing the last record on the last page clamps the current page', async t => {
@@ -231,4 +234,79 @@ test('saving uses the binding endpoint and closes the editor only on success', a
   assert.equal(data.posts.at(-1).path, 'plugin/MediaTitleLock/bindings')
   assert.equal(data.posts.at(-1).payload.canonical_title, '修改标题')
   assert.equal(state.bindingDialog, false)
+})
+
+test('delete confirmation dialog guards deletion and removes the binding on confirm', async t => {
+  const { state, data } = await mountPage(t)
+  assert.equal(state.deleteDialog, false)
+  state.deleteBinding(data.items[0])
+  assert.equal(state.deleteDialog, true)
+  assert.equal(state.deletingItem.media_id, '1')
+  assert.equal(data.posts.length, 0)
+  await state.confirmDeleteBinding()
+  assert.equal(state.deleteDialog, false)
+  assert.equal(data.posts.at(-1).path, 'plugin/MediaTitleLock/bindings/delete')
+  assert.equal(data.posts.at(-1).payload.media_id, '1')
+})
+
+test('configDirty tracks unsaved enable toggle and resets after save', async t => {
+  const { state } = await mountPage(t)
+  assert.equal(state.configDirty, false)
+  state.enabled = false
+  assert.equal(state.configDirty, true)
+  await state.saveConfig()
+  assert.equal(state.configDirty, false)
+})
+
+test('removeFilter clears one active filter and refreshes from page one', async t => {
+  const { state, data } = await mountPage(t)
+  state.filters.tmdbid = '272947'
+  state.filters.title = '艺术警探'
+  await state.applyFilters()
+  assert.equal(state.hasActiveFilters, true)
+  await state.removeFilter('tmdbid')
+  assert.equal(state.appliedFilters.tmdbid, '')
+  assert.equal(state.appliedFilters.title, '艺术警探')
+  assert.equal(new URL(data.gets.at(-1), 'http://localhost/').searchParams.get('tmdbid'), null)
+  assert.equal(new URL(data.gets.at(-1), 'http://localhost/').searchParams.get('title'), '艺术警探')
+})
+
+test('sticky table header uses an opaque surface background to prevent overlap', () => {
+  const styleText = descriptor.styles.map(style => style.content).join('\n')
+  const headerRule = styleText.match(/\.mtl-table\s+thead\s+th\s*\{[^}]*\}/)?.[0] || ''
+  assert.match(headerRule, /position:\s*sticky/)
+  assert.match(headerRule, /background-color:\s*rgb\(var\(--v-theme-surface\)\)/)
+  assert.match(headerRule, /z-index:\s*[2-9]/)
+})
+
+test('category, origin, no_chinese, and no_year filters serialize to query params and reset cleanly', async t => {
+  const { state, data } = await mountPage(t)
+  state.filters.category = '日韩剧'
+  state.filters.origin = 'download'
+  await state.toggleQuickFilter('no_chinese')
+  let params = new URL(data.gets.at(-1), 'http://localhost/').searchParams
+  assert.equal(params.get('category'), '日韩剧')
+  assert.equal(params.get('origin'), 'download')
+  assert.equal(params.get('no_chinese'), 'true')
+  assert.equal(params.get('no_year'), null)
+  assert.equal(state.appliedFilters.no_chinese, true)
+
+  await state.toggleQuickFilter('no_year')
+  params = new URL(data.gets.at(-1), 'http://localhost/').searchParams
+  assert.equal(params.get('no_year'), 'true')
+
+  await state.removeFilter('no_chinese')
+  params = new URL(data.gets.at(-1), 'http://localhost/').searchParams
+  assert.equal(params.get('no_chinese'), null)
+  assert.equal(params.get('no_year'), 'true')
+  assert.equal(params.get('category'), '日韩剧')
+  assert.equal(params.get('origin'), 'download')
+
+  await state.clearFilters()
+  params = new URL(data.gets.at(-1), 'http://localhost/').searchParams
+  assert.equal(params.get('category'), null)
+  assert.equal(params.get('origin'), null)
+  assert.equal(params.get('no_chinese'), null)
+  assert.equal(params.get('no_year'), null)
+  assert.equal(state.hasActiveFilters, false)
 })

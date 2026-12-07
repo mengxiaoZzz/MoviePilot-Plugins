@@ -115,7 +115,7 @@ class PluginTest(unittest.TestCase):
         render_mode, dist_path = self.plugin.get_render_mode()
 
         self.assertEqual(render_mode, "vue")
-        self.assertEqual(dist_path, "dist/v1.0.11/assets")
+        self.assertEqual(dist_path, "dist/v1.0.12/assets")
         self.assertTrue((plugin_dir / dist_path / "remoteEntry.js").is_file())
         self.assertEqual(self.plugin.get_form(), (None, {}))
         self.assertIsNone(self.plugin.get_page())
@@ -200,10 +200,12 @@ class PluginTest(unittest.TestCase):
             reference.__name__: reference,
         }):
             self.assertEqual(self.plugin._available_categories("电视剧"), ["剧集/日韩剧", "剧集/国产剧"])
+            self.assertEqual(self.plugin.api_diagnostics().data["category_provider"], "v3_resolver")
             resolver.category_paths.assert_called_once_with("电视剧")
             self.assertTrue(self.plugin.api_categories().success)
             resolver.category_paths.side_effect = RuntimeError("读取策略失败")
             self.assertFalse(self.plugin.api_categories().success)
+            self.assertEqual(self.plugin.api_diagnostics().data["category_provider"], "unavailable")
 
     def test_v3_valid_binding_updates_effective_classification_not_recommendation(self):
         category_module = types.ModuleType("app.schemas.category")
@@ -502,6 +504,24 @@ class PluginTest(unittest.TestCase):
             self.assertEqual((result.data["page"], result.data["page_count"], result.data["total"]), (3, 3, 52))
             self.assertEqual(len(result.data["items"]), 2)
             self.assertEqual(self.plugin.api_bindings(page=9, title="不存在").data["page"], 1)
+
+    def test_api_bindings_forwards_no_chinese_no_year_category_and_origin_filters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.plugin._store = plugin_module.BindingStore(Path(directory) / "bindings.sqlite3")
+            self.plugin._store.insert_if_absent(plugin_module.TitleBinding(
+                media_source="themoviedb", media_id="10", canonical_title="English Title",
+                canonical_year="", media_category="日韩剧", origin="download",
+            ))
+            self.plugin._store.insert_if_absent(plugin_module.TitleBinding(
+                media_source="themoviedb", media_id="11", canonical_title="中文标题",
+                canonical_year="2026", media_category="国产剧", origin="manual",
+            ))
+            result = self.plugin.api_bindings(
+                category="日韩剧", origin="download", no_chinese=True, no_year=True,
+            )
+            self.assertTrue(result.success)
+            self.assertEqual(result.data["total"], 1)
+            self.assertEqual(result.data["items"][0]["media_id"], "10")
 
     def test_frontend_and_backend_declare_matching_build_identity(self):
         source = (plugin_dir / "src/components/Page.vue").read_text()

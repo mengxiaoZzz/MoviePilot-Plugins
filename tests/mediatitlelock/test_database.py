@@ -90,6 +90,78 @@ class DatabaseTest(unittest.TestCase):
         self.assertEqual(self.store.count(tmdbid="015"), 1)
         self.assertEqual(self.store.count(title="另一部"), 1)
 
+    def test_filters_support_no_chinese_no_year_category_and_origin(self):
+        self.store.insert_if_absent(
+            TitleBinding(
+                media_source="themoviedb",
+                media_id="1",
+                canonical_title="Breaking Bad",
+                canonical_year="2008",
+                media_category="剧集/欧美剧集",
+                origin="download",
+            )
+        )
+        self.store.insert_if_absent(
+            TitleBinding(
+                media_source="themoviedb",
+                media_id="2",
+                canonical_title="S.W.A.T. 特别行动组",
+                canonical_year="",
+                media_category="剧集/欧美剧集",
+                origin="manual",
+            )
+        )
+        self.store.insert_if_absent(
+            TitleBinding(
+                media_source="themoviedb",
+                media_id="3",
+                canonical_title="One Piece",
+                canonical_year="   ",
+                media_category="",
+                origin="automatic",
+            )
+        )
+        self.store.insert_if_absent(
+            TitleBinding(
+                media_source="douban",
+                media_id="4",
+                canonical_title="ワンピース",
+                canonical_year="",
+                media_category="动漫/日漫",
+                origin="emby",
+            )
+        )
+
+        # 标题无中文：英文与纯日文假名均命中，含汉字的混合标题不命中
+        no_chinese = self.store.paginate(no_chinese=True)
+        self.assertEqual({item.media_id for item in no_chinese.items}, {"1", "3", "4"})
+        self.assertEqual(no_chinese.total, 3)
+
+        # 无年份：空字符串和纯空白均命中
+        no_year = self.store.paginate(no_year=True)
+        self.assertEqual({item.media_id for item in no_year.items}, {"2", "3", "4"})
+        self.assertEqual(no_year.total, 3)
+
+        # 分类筛选（含待补充空分类哨兵）
+        by_category = self.store.paginate(category="剧集/欧美剧集")
+        self.assertEqual({item.media_id for item in by_category.items}, {"1", "2"})
+        empty_category = self.store.paginate(category="__empty__")
+        self.assertEqual([item.media_id for item in empty_category.items], ["3"])
+
+        # 来源筛选
+        by_origin = self.store.paginate(origin="manual")
+        self.assertEqual([item.media_id for item in by_origin.items], ["2"])
+
+        # 多条件组合筛选
+        combined = self.store.paginate(
+            category="剧集/欧美剧集", origin="download", no_chinese=True
+        )
+        self.assertEqual([item.media_id for item in combined.items], ["1"])
+        combined_missing = self.store.paginate(
+            category="__empty__", no_chinese=True, no_year=True
+        )
+        self.assertEqual([item.media_id for item in combined_missing.items], ["3"])
+
     def test_server_pagination_reaches_records_beyond_500_without_duplicates(self):
         for index in range(626):
             self.store.insert_if_absent(replace(binding(), media_id=str(index)))

@@ -1,3 +1,4 @@
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -10,6 +11,14 @@ from typing import Iterator, List, Optional, Tuple
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 MIGRATION_BACKUP_SUFFIX = ".before-source-id-v2.bak"
 CATEGORY_MIGRATION_BACKUP_SUFFIX = ".before-category-v3.bak"
+EMPTY_CATEGORY_FILTER = "__empty__"
+_CHINESE_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002ceaf]")
+
+
+def _has_chinese(text: Optional[str]) -> int:
+    """判断文本是否包含中文汉字字符。"""
+
+    return 1 if text and _CHINESE_CHAR_RE.search(str(text)) else 0
 
 
 @dataclass(frozen=True)
@@ -64,6 +73,7 @@ class BindingStore:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self._database_path, timeout=30)
         connection.row_factory = sqlite3.Row
+        connection.create_function("has_chinese", 1, _has_chinese, deterministic=True)
         connection.execute("PRAGMA busy_timeout = 30000")
         connection.execute("PRAGMA journal_mode = WAL")
         try:
@@ -300,11 +310,20 @@ class BindingStore:
             return deleted
 
     @staticmethod
-    def _filter_clause(tmdbid: str = "", title: str = "") -> Tuple[str, List[str]]:
+    def _filter_clause(
+        tmdbid: str = "",
+        title: str = "",
+        category: str = "",
+        origin: str = "",
+        no_chinese: bool = False,
+        no_year: bool = False,
+    ) -> Tuple[str, List[str]]:
         conditions = []
         values = []
         tmdbid = str(tmdbid or "").strip()
         title = str(title or "").strip()
+        category = str(category or "").strip()
+        origin = str(origin or "").strip()
         if tmdbid:
             conditions.append(
                 "(media_source = 'themoviedb' AND media_id LIKE ? ESCAPE '\\')"
@@ -317,15 +336,42 @@ class BindingStore:
             values.append(
                 f"%{title.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')}%"
             )
+        if category:
+            if category == EMPTY_CATEGORY_FILTER:
+                conditions.append("TRIM(COALESCE(media_category, '')) = ''")
+            else:
+                conditions.append("media_category = ?")
+                values.append(category)
+        if origin:
+            conditions.append("origin = ?")
+            values.append(origin)
+        if no_chinese:
+            conditions.append("has_chinese(canonical_title) = 0")
+        if no_year:
+            conditions.append("TRIM(COALESCE(canonical_year, '')) = ''")
         return (f" WHERE {' AND '.join(conditions)}" if conditions else ""), values
 
     def list_bindings(
-        self, limit: int = 500, tmdbid: str = "", title: str = ""
+        self,
+        limit: int = 500,
+        tmdbid: str = "",
+        title: str = "",
+        category: str = "",
+        origin: str = "",
+        no_chinese: bool = False,
+        no_year: bool = False,
     ) -> List[TitleBinding]:
         """按更新时间倒序返回绑定记录。"""
 
         safe_limit = min(max(int(limit), 1), 5000)
-        clause, values = self._filter_clause(tmdbid=tmdbid, title=title)
+        clause, values = self._filter_clause(
+            tmdbid=tmdbid,
+            title=title,
+            category=category,
+            origin=origin,
+            no_chinese=no_chinese,
+            no_year=no_year,
+        )
         with self._connect() as connection:
             rows = connection.execute(
                 f"SELECT * FROM title_bindings{clause} "
@@ -334,10 +380,25 @@ class BindingStore:
             ).fetchall()
         return [self._from_row(row) for row in rows]
 
-    def count(self, tmdbid: str = "", title: str = "") -> int:
+    def count(
+        self,
+        tmdbid: str = "",
+        title: str = "",
+        category: str = "",
+        origin: str = "",
+        no_chinese: bool = False,
+        no_year: bool = False,
+    ) -> int:
         """返回绑定总数。"""
 
-        clause, values = self._filter_clause(tmdbid=tmdbid, title=title)
+        clause, values = self._filter_clause(
+            tmdbid=tmdbid,
+            title=title,
+            category=category,
+            origin=origin,
+            no_chinese=no_chinese,
+            no_year=no_year,
+        )
         with self._connect() as connection:
             row = connection.execute(
                 f"SELECT COUNT(*) AS total FROM title_bindings{clause}", values
@@ -345,12 +406,27 @@ class BindingStore:
         return int(row["total"])
 
     def paginate(
-        self, page: int = 1, page_size: int = 25, tmdbid: str = "", title: str = ""
+        self,
+        page: int = 1,
+        page_size: int = 25,
+        tmdbid: str = "",
+        title: str = "",
+        category: str = "",
+        origin: str = "",
+        no_chinese: bool = False,
+        no_year: bool = False,
     ) -> BindingPage:
         """在同一读事务中统计、纠正越界页码并查询，支持所有绑定。"""
 
         page_size = min(max(int(page_size), 1), 100)
-        clause, values = self._filter_clause(tmdbid=tmdbid, title=title)
+        clause, values = self._filter_clause(
+            tmdbid=tmdbid,
+            title=title,
+            category=category,
+            origin=origin,
+            no_chinese=no_chinese,
+            no_year=no_year,
+        )
         with self._connect() as connection:
             connection.execute("BEGIN")
             total = connection.execute(

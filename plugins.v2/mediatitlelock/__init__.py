@@ -14,6 +14,7 @@ from app.log import logger
 from app.plugins import _PluginBase
 from app.schemas.types import ChainEventType, EventType
 
+from .category_provider import CategoryProvider
 from .database import BindingStore, TIME_FORMAT, TitleBinding
 from .download_hook import DownloadBindingHook
 from .partial_path_hook import ShortPartialPathHook
@@ -26,7 +27,7 @@ from .identity import (
 from .transfer_hook import TransferCategoryHook
 
 
-UI_REVISION = "20261117-short-partial"
+UI_REVISION = "20261207-ui-filters"
 
 
 @dataclass(frozen=True)
@@ -74,7 +75,7 @@ class MediaTitleLock(_PluginBase):
     plugin_name = "媒体标题固定"
     plugin_desc = "下载或首次整理时固定媒体标题与分类，避免元数据变化产生多个目录。"
     plugin_icon = "mediatitlelock.svg"
-    plugin_version = "1.0.11"
+    plugin_version = "1.0.12"
     plugin_author = "baixiaofei"
     author_url = ""
     plugin_config_prefix = "mediatitlelock_"
@@ -91,6 +92,7 @@ class MediaTitleLock(_PluginBase):
         self._transfer_hook = None
         self._download_hook = None
         self._partial_path_hook = None
+        self._category_provider = CategoryProvider(lambda: MediaChain())
 
     def init_plugin(self, config: dict = None) -> None:
         """读取配置并初始化绑定数据库。"""
@@ -184,7 +186,7 @@ class MediaTitleLock(_PluginBase):
     def get_render_mode() -> Tuple[str, Optional[str]]:
         """使用 Vue 主页面承载配置和绑定管理。"""
 
-        return "vue", "dist/v1.0.11/assets"
+        return "vue", "dist/v1.0.12/assets"
 
     def stop_service(self) -> None:
         """清理插件内存缓存。"""
@@ -549,6 +551,7 @@ class MediaTitleLock(_PluginBase):
             "last_applied_at": next((record.timestamp for record in records if record.status == "applied"), ""),
             "emby_status": "not_checked",
             "category_scope": "downloads_and_transfers" if self._transfer_hook and self._transfer_hook.active else "new_downloads_only",
+            "category_provider": self._category_provider.last_source or "unknown",
         })
 
     def api_config(self) -> schemas.Response:
@@ -582,11 +585,24 @@ class MediaTitleLock(_PluginBase):
         page_size: int = 25,
         tmdbid: str = "",
         title: str = "",
+        category: str = "",
+        origin: str = "",
+        no_chinese: bool = False,
+        no_year: bool = False,
     ) -> schemas.Response:
         """查询固定标题绑定。"""
 
         store = self._require_store()
-        result = store.paginate(page=page, page_size=page_size, tmdbid=tmdbid, title=title)
+        result = store.paginate(
+            page=page,
+            page_size=page_size,
+            tmdbid=tmdbid,
+            title=title,
+            category=category,
+            origin=origin,
+            no_chinese=bool(no_chinese),
+            no_year=bool(no_year),
+        )
         try:
             categories = set(self._available_categories())
             category_error = ""
@@ -699,34 +715,10 @@ class MediaTitleLock(_PluginBase):
             origin="manual",
         )
 
-    @staticmethod
-    def _available_categories(media_type: Any = None) -> List[str]:
-        """V2 读取分类列表；V3 读取启用的安全目录路径，不使用显示名称。"""
+    def _available_categories(self, media_type: Any = None) -> List[str]:
+        """按 V2 链接口 → V3 公开 SDK → V3 只读解析器 → V3 策略兜底顺序读取安全目录路径。"""
 
-        legacy_getter = getattr(MediaChain(), "media_category", None)
-        if not callable(legacy_getter):
-            # MP 3.1.5 的分类 SDK 尚未提供路径列表，复用宿主目录路由的只读解析器。
-            from app.application.classification.reference import classification_category_resolver_snapshot
-
-            resolver = classification_category_resolver_snapshot()
-            return ["/".join(path) for path in resolver.category_paths(media_type) if path]
-        category_config = legacy_getter()
-        if not isinstance(category_config, dict):
-            raise ValueError("MoviePilot 分类配置不可用")
-        type_name = getattr(media_type, "value", media_type)
-        categories = []
-        seen = set()
-        for group_name, group_items in category_config.items():
-            if type_name and group_name != type_name:
-                continue
-            if not isinstance(group_items, (list, tuple, set)):
-                continue
-            for item in group_items:
-                category = str(item or "").strip()
-                if category and category not in seen:
-                    seen.add(category)
-                    categories.append(category)
-        return categories
+        return self._category_provider.available_categories(media_type)
 
     @staticmethod
     def _apply_category(mediainfo: Any, category: str) -> None:

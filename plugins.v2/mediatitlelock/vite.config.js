@@ -22,7 +22,7 @@ export default defineConfig({
     }),
   ],
   build: {
-    outDir: 'dist/v1.0.11',
+    outDir: 'dist/v1.0.12',
     target: 'esnext',
     minify: false,
     cssCodeSplit: true,
